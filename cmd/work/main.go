@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ Usage:
   work hours        show the contracted hours per week
   work hours 37.5   set the contracted hours per week (default 40)
   work overtime     show the overtime balance and what it is made of
+  work off          list the days off: holidays, leave, sick days
+  work off DATE...  record days off, which are not owed; a range
+                    FROM..TO takes the weekdays in between
 
   work history      list every record, down to single sessions and breaks
   work where        print the path of the work log directory
@@ -42,6 +46,8 @@ Flags:
   work overtime [--reset]                     set the balance back to zero
   work overtime [--use-up HOURS]              take hours out of the balance,
                                               e.g. --use-up 8 for a day off
+                                              paid for out of overtime
+  work off --remove DATE...                   take recorded days off back
   work history [--out text|json|yaml]         output format (default text)
   work history [--since DATE] [--until DATE]  only the days in that range,
                                               both dates included
@@ -60,7 +66,8 @@ Overtime is the hours worked against a contracted week for every finished
 week that has anything on record. The week that is running is left out until
 it is over; work status reports it on its own line. Weeks with nothing
 logged at all - holidays, sick leave, the time before you started - are left
-out for good. --reset counts again from the Monday of this week, dropping the
+out for good. Each day off takes a fifth of the contracted week off the week
+it falls in. --reset counts again from the Monday of this week, dropping the
 withdrawals along with the balance they came out of.
 
 Data is stored as one JSON file per day in $WORK_TIMER_DIR,
@@ -101,6 +108,8 @@ func run(args []string, out io.Writer) error {
 		return contract(store, out, rest)
 	case "overtime":
 		return overtime(store, now, out, rest)
+	case "off":
+		return daysOff(store, out, rest)
 	case "where":
 		fmt.Fprintln(out, store.Dir())
 		return nil
@@ -211,6 +220,14 @@ func start(store *worklog.Store, at, now time.Time, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	config, err := store.Config()
+	if err != nil {
+		return err
+	}
+	// Days taken off were not forgotten, so they are not worth a remark.
+	gap.Weekdays = slices.DeleteFunc(gap.Weekdays, func(day time.Time) bool {
+		return config.IsDayOff(day.Format(worklog.DateLayout))
+	})
 	day, err := mutate(store, at, now, out, (*worklog.Day).Start, reportStart)
 	if err != nil {
 		return err
@@ -514,13 +531,23 @@ func optionalDate(flag, value string) (time.Time, error) {
 // parseDate reads a date off the command line. Only the calendar date matters,
 // so it is taken in the local zone, where the day files are dated.
 func parseDate(flag, value string) (time.Time, error) {
+	if t, ok := readDate(value); ok {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid --%s date %q - %s", flag, value, dateHint)
+}
+
+// readDate tries every accepted date order on a value.
+func readDate(value string) (time.Time, bool) {
 	for _, layout := range dateLayouts {
 		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
-			return t, nil
+			return t, true
 		}
 	}
-	return time.Time{}, fmt.Errorf("invalid --%s date %q - use 2024-10-01, 01.10.2024 (day first) or 10/01/2024 (month first)", flag, value)
+	return time.Time{}, false
 }
+
+const dateHint = "use 2024-10-01, 01.10.2024 (day first) or 10/01/2024 (month first)"
 
 // isoDate renders a date the way the store keys days, and the zero time as the
 // empty string that stands for no limit.
@@ -658,9 +685,9 @@ func weekLine(store *worklog.Store, config worklog.Config, now time.Time, out io
 		return err
 	}
 	if week.WorkDays() > 0 {
-		fmt.Fprintf(out, "  This week: %s / %s over %s%s (%s)\n",
-			duration(week.Worked), target(config.WeeklyTarget()),
-			weekdayCount(week), weekendNote(week), span(week))
+		fmt.Fprintf(out, "  This week: %s / %s over %s%s%s (%s)\n",
+			duration(week.Worked), target(config.TargetFor(week.Week)),
+			weekdayCount(week), weekendNote(week), daysOffNote(len(config.DaysOffIn(week.Week))), span(week))
 	}
 
 	report, err := store.Overtime(config, now)
@@ -673,6 +700,15 @@ func weekLine(store *worklog.Store, config worklog.Config, now time.Time, out io
 	fmt.Fprintf(out, "  Overtime:  %s over %s%s\n",
 		balance(report.Balance()), plural(report.Weeks, "week"), countedSince(report))
 	return nil
+}
+
+// daysOffNote is added only when the week has days off, which explain why it
+// is measured against less than the contracted week.
+func daysOffNote(n int) string {
+	if n > 0 {
+		return " + " + plural(n, "day") + " off"
+	}
+	return ""
 }
 
 // countedSince names the reset the balance is counted from, and is empty while
@@ -870,7 +906,7 @@ func printOvertime(out io.Writer, report worklog.OvertimeReport, config worklog.
 	if report.Weeks > 0 {
 		fmt.Fprintln(out, overtimeRow("Worked", duration(report.Worked), ""))
 		fmt.Fprintln(out, overtimeRow("Contracted", duration(report.Target),
-			"at "+target(config.WeeklyTarget())+" per week"))
+			"at "+target(config.WeeklyTarget())+" per week"+lessDaysOff(report.DaysOff)))
 	}
 	switch {
 	case report.Used > 0:
@@ -893,6 +929,14 @@ const (
 	colFigure = 9
 )
 
+// lessDaysOff explains a contracted total that is short of whole weeks.
+func lessDaysOff(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return ", less " + plural(n, "day") + " off"
+}
+
 func overtimeRow(label, figure, note string) string {
 	row := "  " + padRight(label+":", colLabel) + padLeft(figure, colFigure)
 	if note != "" {
@@ -910,6 +954,143 @@ func countedWeeks(report worklog.OvertimeReport) string {
 	}
 	return fmt.Sprintf("over %s (%s - %s)", plural(report.Weeks, "week"),
 		dateLabel(report.First.StartDate()), dateLabel(report.Last.EndDate()))
+}
+
+// daysOff lists the days nothing is owed on, and records the dates it is
+// given as days off or, with --remove, takes them back. Every date is checked
+// before any is saved, so a typo does not leave half of a holiday behind.
+func daysOff(store *worklog.Store, out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("off", flag.ContinueOnError)
+	fs.SetOutput(out)
+	remove := fs.Bool("remove", false, "take the given days off back")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	config, err := store.Config()
+	if err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		if *remove {
+			return fmt.Errorf("--remove needs the dates to take back, e.g. `work off --remove 29.10.2026`")
+		}
+		printDaysOff(out, config)
+		return nil
+	}
+
+	var dates []time.Time
+	for _, value := range fs.Args() {
+		days, err := parseDaysOff(value)
+		if err != nil {
+			return err
+		}
+		dates = append(dates, days...)
+	}
+
+	var changed, unchanged []time.Time
+	for _, date := range dates {
+		var done bool
+		if *remove {
+			done = config.TakeBack(date)
+		} else {
+			done = config.TakeOff(date)
+		}
+		if done {
+			changed = append(changed, date)
+		} else {
+			unchanged = append(unchanged, date)
+		}
+	}
+	if len(changed) > 0 {
+		if err := store.SaveConfig(config); err != nil {
+			return err
+		}
+	}
+
+	switch {
+	case *remove && len(changed) > 0:
+		fmt.Fprintf(out, "No longer off on %s.\n", dayList(changed))
+	case len(changed) > 0:
+		fmt.Fprintf(out, "Off on %s.\n", dayList(changed))
+	}
+	switch {
+	case *remove && len(unchanged) > 0:
+		fmt.Fprintf(out, "Not a day off: %s.\n", dayList(unchanged))
+	case len(unchanged) > 0:
+		fmt.Fprintf(out, "Already a day off: %s.\n", dayList(unchanged))
+	}
+	return nil
+}
+
+// maxDaysOffRange bounds a range of days off at a year, which is more leave
+// than anyone takes at once and still catches a year typed wrong.
+const maxDaysOffRange = 366
+
+// parseDaysOff reads one argument of `work off`: a single weekday, or a range
+// written FROM..TO, both ends included, of which only the weekdays are taken.
+// A single date on a weekend is refused, since it is plainly a slip, while a
+// range may run across weekends and simply skips them.
+func parseDaysOff(value string) ([]time.Time, error) {
+	from, to, isRange := strings.Cut(value, "..")
+	first, ok := readDate(from)
+	if !ok {
+		return nil, fmt.Errorf("invalid date %q - %s", from, dateHint)
+	}
+	if !isRange {
+		if worklog.IsWeekend(first) {
+			return nil, fmt.Errorf("%s is a weekend day, which is not owed anyway", fullDateLabel(first))
+		}
+		return []time.Time{first}, nil
+	}
+
+	last, ok := readDate(to)
+	if !ok {
+		return nil, fmt.Errorf("invalid date %q - %s", to, dateHint)
+	}
+	if last.Before(first) {
+		return nil, fmt.Errorf("range %q ends before it starts", value)
+	}
+	if length := dayGap(first, last) + 1; length > maxDaysOffRange {
+		return nil, fmt.Errorf("range %q spans %d days - more than a year is surely a typo", value, length)
+	}
+
+	var days []time.Time
+	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+		if !worklog.IsWeekend(day) {
+			days = append(days, day)
+		}
+	}
+	if len(days) == 0 {
+		return nil, fmt.Errorf("range %q holds only weekend days, which are not owed anyway", value)
+	}
+	return days, nil
+}
+
+// dayList names days the way a sentence would while there are few of them,
+// and past that counts them between the first and the last.
+func dayList(days []time.Time) string {
+	if n := len(days); n > 3 {
+		return fmt.Sprintf("%d weekdays from %s to %s", n, fullDateLabel(days[0]), fullDateLabel(days[n-1]))
+	}
+	labels := make([]string, 0, len(days))
+	for _, day := range days {
+		labels = append(labels, fullDateLabel(day))
+	}
+	return join(labels)
+}
+
+// printDaysOff lists every day off on record, oldest first.
+func printDaysOff(out io.Writer, config worklog.Config) {
+	if len(config.DaysOff) == 0 {
+		fmt.Fprintln(out, "No days off recorded.")
+		return
+	}
+	fmt.Fprintf(out, "Days off: %d\n", len(config.DaysOff))
+	for _, date := range config.DaysOff {
+		day, _ := readDate(date) // stored as ISO, which is one of the orders read
+		fmt.Fprintf(out, "  %s\n", fullDateLabel(day))
+	}
 }
 
 // contract reports the contracted week the overtime balance is measured

@@ -203,8 +203,8 @@ func (s *Store) SaveConfig(config Config) error {
 }
 
 // Overtime totals the hours worked against the hours owed, a contracted week
-// for every finished week that has anything on record, less whatever has been
-// taken out of the balance.
+// less its days off for every finished week that has anything on record, less
+// whatever has been taken out of the balance.
 //
 // The week that is running is left out: it is only ever part worked, so
 // counting it would show the whole of it as owed on a Monday morning and walk
@@ -215,7 +215,7 @@ func (s *Store) SaveConfig(config Config) error {
 // the sick days and the stretch before this tool was picked up, none of which
 // are hours that went missing. A week that is only half logged is still
 // measured against the whole contracted week, so a day off inside a working
-// week does read as a shortfall until it is taken out of the balance.
+// week does read as a shortfall until it is recorded as one.
 func (s *Store) Overtime(config Config, now time.Time) (OvertimeReport, error) {
 	// Up to the Sunday before the week that is running.
 	until := WeekOf(now).StartDate().AddDate(0, 0, -1).Format(DateLayout)
@@ -231,7 +231,8 @@ func (s *Store) Overtime(config Config, now time.Time) (OvertimeReport, error) {
 	}
 	for _, week := range weeks {
 		report.Worked += week.Worked
-		report.Target += config.WeeklyTarget()
+		report.Target += config.TargetFor(week.Week)
+		report.DaysOff += len(config.DaysOffIn(week.Week))
 	}
 	if len(weeks) > 0 {
 		report.First, report.Last = weeks[0].Week, weeks[len(weeks)-1].Week
@@ -274,7 +275,7 @@ func (s *Store) GapBefore(t time.Time) (Gap, error) {
 
 	gap := Gap{Since: days[len(days)-1].CalendarDate()}
 	for day := gap.Since.AddDate(0, 0, 1); day.Format(DateLayout) < today; day = day.AddDate(0, 0, 1) {
-		if !isWeekend(day) {
+		if !IsWeekend(day) {
 			gap.Weekdays = append(gap.Weekdays, day)
 		}
 	}

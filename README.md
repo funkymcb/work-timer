@@ -34,6 +34,7 @@ $ work stop
 | `work week` | show the days and hours of this week |
 | `work hours` | show or set the contracted hours per week |
 | `work overtime` | show the overtime balance and what it is made of |
+| `work off` | list or record days off: holidays, leave, sick days |
 | `work history` | list every record down to single entries |
 | `work where` | print the path of the work log directory |
 
@@ -135,8 +136,9 @@ is not a gap. Past three days it counts them off instead of listing them
 (`Nothing logged on the 6 weekdays since Fri 06 Mar.`), and a second session on
 a day that already has one stays quiet.
 
-Deliberate days off will be named too — the tool cannot tell a holiday from an
-oversight, which is exactly why it remarks rather than decides.
+Deliberate days off are named too, unless they were recorded with `work off`
+(see below) — the tool cannot tell a holiday from an oversight on its own,
+which is exactly why it remarks rather than decides.
 
 ## Contracted hours and overtime
 
@@ -174,7 +176,48 @@ Two rules decide which weeks are owed:
   leave and the stretch before you started keeping the log are not hours that
   went missing. A week that is only partly logged is still measured against the
   whole contracted week, so a single day off inside a working week does read as
-  a shortfall. Take it out of the balance, or log the day, if it should not.
+  a shortfall — unless it is recorded with `work off`.
+
+### Days off
+
+Public holidays, leave and sick days inside a working week are recorded with
+`work off`. Each one takes a fifth of the contracted week off the week it
+falls in, so a week with Thursday and Friday off is owed 24 of 40 hours:
+
+```console
+$ work off 29.10.2026 30.10.2026
+Off on Thu 29 Oct 2026 and Fri 30 Oct 2026.
+
+$ work overtime
+Overtime: -1h 04m over 1 week (Mon 26 Oct - Sun 01 Nov)
+  Worked:      22h 56m
+  Contracted:  24h 00m   at 40h per week, less 2 days off
+  The week that is running does not count yet.
+
+$ work off
+Days off: 2
+  Thu 29 Oct 2026
+  Fri 30 Oct 2026
+```
+
+A longer stretch is written as a range, both ends included. Only its weekdays
+are taken, so it can run across weekends and start or end on one:
+
+```console
+$ work off 12.10.2026..23.10.2026
+Off on 10 weekdays from Mon 12 Oct 2026 to Fri 23 Oct 2026.
+```
+
+The tool does not guess them: a weekday with nothing on it may as well be a
+day you forgot to log, and holidays differ between regions. Dates take the
+same forms as `work history --since`, a single Saturday or Sunday is refused
+because it is not owed anyway, and `work off --remove DATE...` takes days
+back, ranges included. A day off can still be worked; its hours then simply count as overtime.
+Days off are kept in `config.json` and survive `work overtime --reset`.
+
+They are not the same as `--use-up`: a day off lowers what is owed, while
+`--use-up` spends hours already built up, for a day off that is paid for out of
+overtime.
 
 ### Taking a day off out of the balance
 
@@ -382,7 +425,7 @@ One JSON file per calendar day, written atomically with `0600` permissions:
 
 ```
 2026-09-15.json   a day, with its sessions and breaks
-config.json       contracted hours, the overtime reset and the withdrawals
+config.json       contracted hours, days off, the overtime reset and the withdrawals
 ```
 
 Day files are the only record of hours there is; week totals are derived from

@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -759,6 +760,165 @@ func TestParseUsedHours(t *testing.T) {
 		}
 		if err == nil && got != tc.want {
 			t.Errorf("parseUsedHours(%q) = %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
+func TestOffRecordsDaysTheBalanceDoesNotOwe(t *testing.T) {
+	store := worklog.NewStore(t.TempDir())
+	for _, offset := range []int{-8, -7, -6} { // Monday to Wednesday the week before
+		workedDay(t, store, offset, 8)
+	}
+
+	var out strings.Builder
+	if err := daysOff(store, &out, []string{"05.03.2026", "2026-03-06"}); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+	if got, want := out.String(), "Off on Thu 05 Mar 2026 and Fri 06 Mar 2026.\n"; got != want {
+		t.Errorf("off output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	mustDo(t, overtime(store, at(17, 0), &out, nil))
+	want := strings.Join([]string{
+		"Overtime: 0m over 1 week (Mon 02 Mar - Sun 08 Mar)",
+		"  Worked:      24h 00m",
+		"  Contracted:  24h 00m   at 40h per week, less 2 days off",
+		"  The week that is running does not count yet.",
+		"",
+	}, "\n")
+	if got := out.String(); got != want {
+		t.Errorf("overtime output:\n%s\nwant:\n%s", got, want)
+	}
+
+	out.Reset()
+	mustDo(t, daysOff(store, &out, []string{"05.03.2026"}))
+	if got, want := out.String(), "Already a day off: Thu 05 Mar 2026.\n"; got != want {
+		t.Errorf("off output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	mustDo(t, daysOff(store, &out, nil))
+	want = "Days off: 2\n  Thu 05 Mar 2026\n  Fri 06 Mar 2026\n"
+	if got := out.String(); got != want {
+		t.Errorf("off listing:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestOffRemoveTakesADayBack(t *testing.T) {
+	store := worklog.NewStore(t.TempDir())
+	var out strings.Builder
+	mustDo(t, daysOff(store, &out, []string{"05.03.2026"}))
+
+	out.Reset()
+	mustDo(t, daysOff(store, &out, []string{"--remove", "05.03.2026", "06.03.2026"}))
+	want := "No longer off on Thu 05 Mar 2026.\nNot a day off: Fri 06 Mar 2026.\n"
+	if got := out.String(); got != want {
+		t.Errorf("off --remove output:\n%s\nwant:\n%s", got, want)
+	}
+
+	out.Reset()
+	mustDo(t, daysOff(store, &out, nil))
+	if got, want := out.String(), "No days off recorded.\n"; got != want {
+		t.Errorf("off listing = %q, want %q", got, want)
+	}
+}
+
+func TestOffRefusesWhatIsNotAWeekday(t *testing.T) {
+	for _, args := range [][]string{
+		{"07.03.2026"},               // a Saturday
+		{"05.03.2026", "31.02.2026"}, // a date that does not exist
+		{"--remove"},
+	} {
+		store := worklog.NewStore(t.TempDir())
+		var out strings.Builder
+		if err := daysOff(store, &out, args); err == nil {
+			t.Errorf("off %v = nil, want an error", args)
+		}
+		config, err := store.Config()
+		if err != nil {
+			t.Fatalf("config: %v", err)
+		}
+		if len(config.DaysOff) != 0 {
+			t.Errorf("off %v saved %v, want nothing saved when a date is refused", args, config.DaysOff)
+		}
+	}
+}
+
+func TestStatusMeasuresTheWeekLessItsDaysOff(t *testing.T) {
+	store := worklog.NewStore(t.TempDir())
+	workedDay(t, store, -1, 8) // Monday
+	workedDay(t, store, 0, 8)  // Tuesday
+	mustDo(t, daysOff(store, io.Discard, []string{"12.03.2026"}))
+
+	var out strings.Builder
+	mustDo(t, status(store, at(17, 0), &out, nil))
+
+	want := "  This week: 16h 00m / 32h over 2 of 5 weekdays + 1 day off (Mon 09 - Sun 15 Mar)\n"
+	if got := out.String(); !strings.Contains(got, want) {
+		t.Errorf("status output:\n%s\nwant a line %q", got, want)
+	}
+}
+
+func TestStartLeavesDaysOffOutOfTheGap(t *testing.T) {
+	store := worklog.NewStore(t.TempDir())
+	workedDay(t, store, -4, 8) // Friday, then Monday off and Tuesday forgotten
+	mustDo(t, daysOff(store, io.Discard, []string{"09.03.2026"}))
+
+	var out strings.Builder
+	mustDo(t, start(store, at(8, 0).AddDate(0, 0, 1), at(8, 0).AddDate(0, 0, 1), &out))
+	if got, want := out.String(), "  Nothing logged on Tue 10 Mar.\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("start printed:\n%s\nwant it to end with:\n%s", got, want)
+	}
+}
+
+func TestOffTakesTheWeekdaysOfARange(t *testing.T) {
+	store := worklog.NewStore(t.TempDir())
+
+	// Thursday 05 to Wednesday 11 March: the weekend in between is skipped.
+	var out strings.Builder
+	mustDo(t, daysOff(store, &out, []string{"05.03.2026..11.03.2026"}))
+	want := "Off on 5 weekdays from Thu 05 Mar 2026 to Wed 11 Mar 2026.\n"
+	if got := out.String(); got != want {
+		t.Errorf("off output = %q, want %q", got, want)
+	}
+
+	config, err := store.Config()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	wantDays := []string{"2026-03-05", "2026-03-06", "2026-03-09", "2026-03-10", "2026-03-11"}
+	if got := config.DaysOff; !slices.Equal(got, wantDays) {
+		t.Errorf("days off = %v, want %v", got, wantDays)
+	}
+
+	// A range may start or end on a weekend, and mix with single dates.
+	out.Reset()
+	mustDo(t, daysOff(store, &out, []string{"--remove", "2026-03-07..2026-03-09", "11.03.2026"}))
+	want = "No longer off on Mon 09 Mar 2026 and Wed 11 Mar 2026.\n"
+	if got := out.String(); got != want {
+		t.Errorf("off --remove output = %q, want %q", got, want)
+	}
+}
+
+func TestOffRefusesABrokenRange(t *testing.T) {
+	for _, arg := range []string{
+		"06.03.2026..05.03.2026", // backwards by a day
+		"05.03.2026..06.03.2027", // longer than a year
+		"07.03.2026..08.03.2026", // a weekend and nothing else
+		"05.03.2026..",           // no end
+		"05.03.2026..31.02.2026", // an end that does not exist
+	} {
+		store := worklog.NewStore(t.TempDir())
+		if err := daysOff(store, io.Discard, []string{arg}); err == nil {
+			t.Errorf("off %q = nil, want an error", arg)
+		}
+		config, err := store.Config()
+		if err != nil {
+			t.Fatalf("config: %v", err)
+		}
+		if len(config.DaysOff) != 0 {
+			t.Errorf("off %q saved %v, want nothing", arg, config.DaysOff)
 		}
 	}
 }
