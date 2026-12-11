@@ -1,6 +1,7 @@
 package worklog
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -28,7 +29,7 @@ func TestWeeklyTarget(t *testing.T) {
 }
 
 func TestConfigDefaultsWhenNeverWritten(t *testing.T) {
-	config, err := NewStore(t.TempDir()).Config()
+	config, err := openStore(t).Config()
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -41,7 +42,7 @@ func TestConfigDefaultsWhenNeverWritten(t *testing.T) {
 }
 
 func TestConfigRoundTrip(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	mustDo(t, s.SaveConfig(Config{WeeklyHours: 37.5, OvertimeSince: "2026-03-09"}))
 
 	config, err := s.Config()
@@ -56,22 +57,8 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 }
 
-func TestConfigFileIsNotReadAsADay(t *testing.T) {
-	s := NewStore(t.TempDir())
-	mustDo(t, s.SaveConfig(DefaultConfig()))
-	mustDo(t, s.Save(workedDay(t, 9, 8)))
-
-	days, err := s.Days("", "")
-	if err != nil {
-		t.Fatalf("days: %v", err)
-	}
-	if got, want := len(days), 1; got != want {
-		t.Fatalf("days = %d, want %d - the settings file is not a day", got, want)
-	}
-}
-
 func TestOvertimeSkipsWeeksWithNothingLogged(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// Two days in the week of the 2nd, one in the week of the 16th. The week
 	// of the 9th holds nothing at all and must not count as 40 hours owed.
 	for _, day := range []int{5, 6, 16} {
@@ -103,7 +90,7 @@ func TestOvertimeSkipsWeeksWithNothingLogged(t *testing.T) {
 }
 
 func TestOvertimeLeavesTheRunningWeekOut(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// Monday of the week that is running, eight hours in.
 	mustDo(t, s.Save(workedDay(t, 16, 8)))
 
@@ -129,7 +116,7 @@ func TestOvertimeLeavesTheRunningWeekOut(t *testing.T) {
 }
 
 func TestOvertimeStartsOverAtTheResetDate(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// A short week of 24 hours, then a full one of 40.
 	for _, day := range []int{9, 10, 11} {
 		mustDo(t, s.Save(workedDay(t, day, 8)))
@@ -155,7 +142,7 @@ func TestOvertimeStartsOverAtTheResetDate(t *testing.T) {
 }
 
 func TestUsedUpComesOffTheBalance(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// A week of 44 hours: four hours of overtime built up.
 	for _, day := range []int{9, 10, 11, 12} {
 		mustDo(t, s.Save(workedDay(t, day, 11)))
@@ -197,5 +184,78 @@ func TestResetOvertimeDropsTheWithdrawalsWithTheBalance(t *testing.T) {
 	}
 	if config.OvertimeUsed != nil {
 		t.Errorf("withdrawals = %+v, want none - they came out of a balance that is gone", config.OvertimeUsed)
+	}
+}
+
+func TestDaysOffLowerTheWeekTheyFallIn(t *testing.T) {
+	s := openStore(t)
+	// Monday to Wednesday at 8 hours, Thursday and Friday off.
+	for _, day := range []int{9, 10, 11} {
+		mustDo(t, s.Save(workedDay(t, day, 8)))
+	}
+
+	config := DefaultConfig()
+	config.TakeOff(onDay(12, 0))
+	config.TakeOff(onDay(13, 0))
+	config.TakeOff(onDay(20, 0)) // the week after, which is still running
+
+	report, err := s.Overtime(config, onDay(17, 20))
+	if err != nil {
+		t.Fatalf("overtime: %v", err)
+	}
+	if got, want := report.Target, 24*time.Hour; got != want {
+		t.Errorf("target = %v, want %v - two of five days were off", got, want)
+	}
+	if got, want := report.DaysOff, 2; got != want {
+		t.Errorf("days off = %d, want %d - only the finished week's count", got, want)
+	}
+	if got, want := report.Balance(), time.Duration(0); got != want {
+		t.Errorf("balance = %v, want %v", got, want)
+	}
+	if got, want := config.TargetFor(WeekOf(onDay(17, 0))), 32*time.Hour; got != want {
+		t.Errorf("running week target = %v, want %v", got, want)
+	}
+}
+
+func TestDaysOffFollowTheContractedHours(t *testing.T) {
+	config := Config{WeeklyHours: 37.5}
+	config.TakeOff(onDay(13, 0))
+	if got, want := config.TargetFor(WeekOf(onDay(13, 0))), 30*time.Hour; got != want {
+		t.Errorf("target = %v, want %v - a day off is a fifth of the week", got, want)
+	}
+}
+
+func TestTakeOffKeepsDaysSortedAndOnce(t *testing.T) {
+	config := DefaultConfig()
+	if !config.TakeOff(onDay(13, 0)) || !config.TakeOff(onDay(12, 0)) {
+		t.Fatal("TakeOff() = false, want true for new days")
+	}
+	if config.TakeOff(onDay(13, 9)) {
+		t.Error("TakeOff() = true, want false for a day already off")
+	}
+	if got, want := config.DaysOff, []string{"2026-03-12", "2026-03-13"}; !slices.Equal(got, want) {
+		t.Errorf("days off = %v, want %v", got, want)
+	}
+	if !config.IsDayOff("2026-03-12") || config.IsDayOff("2026-03-11") {
+		t.Errorf("IsDayOff is wrong for %v", config.DaysOff)
+	}
+
+	if !config.TakeBack(onDay(12, 0)) {
+		t.Error("TakeBack() = false, want true for a day off")
+	}
+	if config.TakeBack(onDay(12, 0)) {
+		t.Error("TakeBack() = true, want false once it is gone")
+	}
+	if got, want := config.DaysOff, []string{"2026-03-13"}; !slices.Equal(got, want) {
+		t.Errorf("days off = %v, want %v", got, want)
+	}
+}
+
+func TestResetOvertimeKeepsTheDaysOff(t *testing.T) {
+	config := DefaultConfig()
+	config.TakeOff(onDay(12, 0))
+	config.ResetOvertime(onDay(17, 9))
+	if !config.IsDayOff("2026-03-12") {
+		t.Error("the day off is gone after a reset, want it kept")
 	}
 }

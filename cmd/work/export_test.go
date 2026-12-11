@@ -13,7 +13,7 @@ import (
 // time the history is taken at.
 func exportFixture(t *testing.T) (*worklog.Store, time.Time) {
 	t.Helper()
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 
 	sunday := worklog.NewDay(at(10, 0).AddDate(0, 0, -2))
 	mustDo(t, sunday.Start(at(10, 0).AddDate(0, 0, -2)))
@@ -344,7 +344,7 @@ func TestHistoryUntilLimitsEveryOutput(t *testing.T) {
 }
 
 func TestHistoryRangeMarksBothEndsOfAWeek(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	now := at(19, 0).AddDate(0, 0, 3)
 
 	// Tuesday through Friday of one calendar week.

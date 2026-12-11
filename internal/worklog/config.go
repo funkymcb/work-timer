@@ -2,6 +2,7 @@ package worklog
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -10,9 +11,9 @@ import (
 const DefaultWeeklyHours = 40
 
 // Config holds what cannot be worked out from the day records: the week the
-// contract is written for, where the overtime balance was last set back to
-// zero, and the overtime that has been taken out of it since. It is stored as
-// one JSON file next to the days.
+// contract is written for, the days off it does not apply to, where the
+// overtime balance was last set back to zero, and the overtime that has been
+// taken out of it since. It is stored as one JSON file next to the days.
 type Config struct {
 	// WeeklyHours is the contracted week in hours, e.g. 40 or 37.5.
 	WeeklyHours float64 `json:"weekly_hours"`
@@ -23,6 +24,10 @@ type Config struct {
 	// were made. A reset clears them, because it zeroes what they were
 	// taken out of.
 	OvertimeUsed []UsedUp `json:"overtime_used,omitempty"`
+	// DaysOff are the ISO dates of the weekdays nothing is owed on: holidays,
+	// leave and sick days, sorted. A reset leaves them alone, because they
+	// are facts about the calendar rather than part of the balance.
+	DaysOff []string `json:"days_off,omitempty"`
 }
 
 // UsedUp is overtime taken out of the balance rather than worked off, a day
@@ -46,6 +51,54 @@ func (c Config) WeeklyTarget() time.Duration {
 		return hoursDuration(DefaultWeeklyHours)
 	}
 	return hoursDuration(c.WeeklyHours)
+}
+
+// DayTarget is the share of the contracted week a single weekday carries, and
+// so what a day off takes off the week it falls in.
+func (c Config) DayTarget() time.Duration { return c.WeeklyTarget() / WeekdaysPerWeek }
+
+// TargetFor is what is owed for the given week: the contracted week less a
+// day's share for every day off inside it.
+func (c Config) TargetFor(week Week) time.Duration {
+	return c.WeeklyTarget() - time.Duration(len(c.DaysOffIn(week)))*c.DayTarget()
+}
+
+// DaysOffIn returns the days off that fall inside the week, in order.
+func (c Config) DaysOffIn(week Week) []string {
+	var in []string
+	for _, date := range c.DaysOff {
+		if week.Contains(date) {
+			in = append(in, date)
+		}
+	}
+	return in
+}
+
+// IsDayOff reports whether an ISO date was taken off.
+func (c Config) IsDayOff(date string) bool {
+	_, found := slices.BinarySearch(c.DaysOff, date)
+	return found
+}
+
+// TakeOff records a day off and reports whether it is new, so taking the same
+// day twice does not owe it back twice.
+func (c *Config) TakeOff(t time.Time) bool {
+	date := t.Format(DateLayout)
+	i, found := slices.BinarySearch(c.DaysOff, date)
+	if !found {
+		c.DaysOff = slices.Insert(c.DaysOff, i, date)
+	}
+	return !found
+}
+
+// TakeBack removes a day off again and reports whether there was one to
+// remove, which is how a day entered by mistake is undone.
+func (c *Config) TakeBack(t time.Time) bool {
+	i, found := slices.BinarySearch(c.DaysOff, t.Format(DateLayout))
+	if found {
+		c.DaysOff = slices.Delete(c.DaysOff, i, i+1)
+	}
+	return found
 }
 
 // Used is the total taken out of the balance so far.
@@ -87,6 +140,8 @@ type OvertimeReport struct {
 	// Weeks is how many weeks went into the balance. The week that is
 	// running is not among them, nor are weeks with nothing logged at all.
 	Weeks int
+	// DaysOff is how many days off the target of those weeks was lowered by.
+	DaysOff int
 	// First and Last are the ends of the stretch counted, both zero when no
 	// week was.
 	First, Last Week

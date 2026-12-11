@@ -44,9 +44,9 @@ func (w Week) Contains(date string) bool { return date >= w.Start && date <= w.E
 // Current reports whether this is the week t falls in.
 func (w Week) Current(t time.Time) bool { return w.Contains(t.Format(DateLayout)) }
 
-// isWeekend reports whether a date falls on a Saturday or a Sunday, which are
+// IsWeekend reports whether a date falls on a Saturday or a Sunday, which are
 // counted apart from the five weekdays.
-func isWeekend(t time.Time) bool {
+func IsWeekend(t time.Time) bool {
 	return t.Weekday() == time.Saturday || t.Weekday() == time.Sunday
 }
 
@@ -84,7 +84,7 @@ func (r WeekReport) WorkDays() int { return len(r.Days) }
 func (r WeekReport) Weekdays() int {
 	n := 0
 	for _, d := range r.Days {
-		if !isWeekend(d.CalendarDate()) {
+		if !IsWeekend(d.CalendarDate()) {
 			n++
 		}
 	}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestStoreRoundTrip(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	day := NewDay(at(8, 0))
 	mustDo(t, day.Start(at(8, 0)))
@@ -30,7 +30,7 @@ func TestStoreRoundTrip(t *testing.T) {
 }
 
 func TestLoadMissingDayIsEmpty(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	day, err := s.Load(at(8, 0))
 	if err != nil {
@@ -45,7 +45,7 @@ func TestLoadMissingDayIsEmpty(t *testing.T) {
 }
 
 func TestCurrentFollowsSessionAcrossMidnight(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	// Started yesterday at 21:00 and never stopped.
 	yesterday := NewDay(at(21, 0))
@@ -67,7 +67,7 @@ func TestCurrentFollowsSessionAcrossMidnight(t *testing.T) {
 }
 
 func TestCurrentIgnoresFinishedYesterday(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	yesterday := NewDay(at(9, 0))
 	mustDo(t, yesterday.Start(at(9, 0)))
