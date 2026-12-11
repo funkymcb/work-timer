@@ -37,7 +37,7 @@ Usage:
                     FROM..TO takes the weekdays in between
 
   work history      list every record, down to single sessions and breaks
-  work where        print the path of the work log directory
+  work where        print the path of the work log database
 
 Flags:
   work start|pause|resume|stop [--at HH:MM]   record the entry at that time
@@ -70,8 +70,9 @@ out for good. Each day off takes a fifth of the contracted week off the week
 it falls in. --reset counts again from the Monday of this week, dropping the
 withdrawals along with the balance they came out of.
 
-Data is stored as one JSON file per day in $WORK_TIMER_DIR,
-$XDG_DATA_HOME/work-timer or the default data directory.
+Data is stored in one SQLite database, worklog.db, in $WORK_TIMER_DIR,
+$XDG_DATA_HOME/work-timer or the default data directory. Open it with
+sqlite3 "$(work where)" to correct entries by hand.
 `
 
 func main() {
@@ -87,14 +88,30 @@ func run(args []string, out io.Writer) error {
 		return nil
 	}
 
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "help", "-h", "--help":
+		fmt.Fprint(out, usage)
+		return nil
+	}
+
 	dir, err := worklog.DefaultDir()
 	if err != nil {
 		return err
 	}
-	store := worklog.NewStore(dir)
+	if cmd == "where" {
+		fmt.Fprintln(out, worklog.DBPath(dir))
+		return nil
+	}
+	store, err := worklog.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	// Stderr, so a tmux status line that happens to run first stays clean.
+	reportImport(os.Stderr, store.Imported())
 	now := time.Now()
 
-	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "start", "pause", "resume", "stop":
 		return timerCommand(cmd, store, now, out, rest)
@@ -110,15 +127,28 @@ func run(args []string, out io.Writer) error {
 		return overtime(store, now, out, rest)
 	case "off":
 		return daysOff(store, out, rest)
-	case "where":
-		fmt.Fprintln(out, store.Dir())
-		return nil
-	case "help", "-h", "--help":
-		fmt.Fprint(out, usage)
-		return nil
 	default:
 		return fmt.Errorf("unknown command %q (try `work help`)", cmd)
 	}
+}
+
+// reportImport tells once that the JSON files of an earlier version were
+// moved into the database.
+func reportImport(out io.Writer, imported worklog.Import) {
+	if imported.Files == 0 {
+		return
+	}
+	fmt.Fprintf(out, "Moved the work log into a database: %s imported from %s.\n",
+		plural(imported.Days, "day"), plural(imported.Files, "JSON file"))
+	for _, name := range imported.Misdated {
+		fmt.Fprintf(out, "  %s holds a session that starts on another date; it is filed under that date now.\n", name)
+	}
+	if imported.MoveErr != nil {
+		fmt.Fprintf(out, "  The JSON files could not all be moved to %s (%v); they are no longer read and can be deleted.\n",
+			imported.Backup, imported.MoveErr)
+		return
+	}
+	fmt.Fprintf(out, "  The files are in %s now and can be deleted once you are happy.\n", imported.Backup)
 }
 
 // timerCommand runs one of the day commands, all of which record an entry and
@@ -493,7 +523,7 @@ func history(store *worklog.Store, now time.Time, out io.Writer, args []string) 
 
 	switch *format {
 	case "text":
-		printHistory(out, store.Dir(), weeks, since, until, now)
+		printHistory(out, store.Path(), weeks, since, until, now)
 		return nil
 	case "json":
 		return writeJSON(out, newHistoryView(weeks, since, until, now))

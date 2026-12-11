@@ -203,7 +203,7 @@ func TestParseDate(t *testing.T) {
 }
 
 func TestHistoryListsEverythingOnRecord(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	// It is Wednesday evening; work is still running from the afternoon.
 	now := at(19, 30).AddDate(0, 0, 1)
 
@@ -265,7 +265,7 @@ func TestHistoryListsEverythingOnRecord(t *testing.T) {
 }
 
 func TestHistorySinceMarksAWeekItCutsThrough(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	now := at(19, 0).AddDate(0, 0, 1)
 
 	for _, offset := range []int{0, 1} {
@@ -372,7 +372,7 @@ func TestStartPointsOutTheDaysThatWereSkipped(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := worklog.NewStore(t.TempDir())
+			store := openStore(t)
 			for _, when := range tc.logged {
 				d := worklog.NewDay(when)
 				mustDo(t, d.Start(when))
@@ -400,7 +400,7 @@ func TestStartPointsOutTheDaysThatWereSkipped(t *testing.T) {
 }
 
 func TestStartStaysQuietOnASecondSessionOfTheSameDay(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	friday := at(8, 0).AddDate(0, 0, -4)
 	d := worklog.NewDay(friday)
 	mustDo(t, d.Start(friday))
@@ -444,7 +444,7 @@ func TestStartOnABreakPointsAtResume(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := worklog.NewStore(t.TempDir())
+			store := openStore(t)
 			mustDo(t, start(store, at(8, 0), at(8, 0), io.Discard))
 			if tc.pause {
 				mustDo(t, mutatePause(store, at(11, 30)))
@@ -511,7 +511,7 @@ func workedDay(t *testing.T, store *worklog.Store, offset, hours int) {
 }
 
 func TestStatusMeasuresTheWeekAgainstTheContractedHours(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -5, 8) // Thursday of the week before
 	workedDay(t, store, -1, 8) // Monday
 	workedDay(t, store, 0, 8)  // Tuesday, the day being reported
@@ -536,7 +536,7 @@ func TestStatusMeasuresTheWeekAgainstTheContractedHours(t *testing.T) {
 }
 
 func TestStatusLeavesOutABalanceWithNoFinishedWeekBehindIt(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, 0, 8) // the only day on record, in the week that runs
 
 	var out strings.Builder
@@ -550,7 +550,7 @@ func TestStatusLeavesOutABalanceWithNoFinishedWeekBehindIt(t *testing.T) {
 }
 
 func TestStatusOvertimeFollowsTheContractedHours(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	for _, offset := range []int{-1, 0, 1, 2, 3} { // Monday to Friday, 8h each
 		workedDay(t, store, offset, 8)
 	}
@@ -568,7 +568,7 @@ func TestStatusOvertimeFollowsTheContractedHours(t *testing.T) {
 }
 
 func TestOvertimeReportsWhatTheBalanceIsMadeOf(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -5, 8) // Thursday of the week before
 	workedDay(t, store, -4, 8) // Friday of the week before
 	workedDay(t, store, 0, 8)  // Tuesday of the week that is running
@@ -592,7 +592,7 @@ func TestOvertimeReportsWhatTheBalanceIsMadeOf(t *testing.T) {
 }
 
 func TestOvertimeUseUpTakesHoursOutOfTheBalance(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -5, 8)
 	workedDay(t, store, -4, 8)
 
@@ -626,7 +626,7 @@ func TestOvertimeUseUpTakesHoursOutOfTheBalance(t *testing.T) {
 }
 
 func TestOvertimeUseUpTakesANegativeToPutHoursBack(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -5, 8)
 
 	var out strings.Builder
@@ -643,7 +643,7 @@ func TestOvertimeUseUpTakesANegativeToPutHoursBack(t *testing.T) {
 }
 
 func TestOvertimeResetCountsAgainFromThisWeek(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -5, 8) // Thursday of the week before
 	workedDay(t, store, 0, 8)  // Tuesday of this one
 
@@ -679,7 +679,7 @@ func TestOvertimeResetCountsAgainFromThisWeek(t *testing.T) {
 }
 
 func TestOvertimeRefusesToResetAndUseUpAtOnce(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	var out strings.Builder
 	if err := overtime(store, at(17, 0), &out, []string{"--reset", "--use-up", "8"}); err == nil {
 		t.Error("overtime() = nil, want an error - a reset already zeroes the balance")
@@ -687,7 +687,7 @@ func TestOvertimeRefusesToResetAndUseUpAtOnce(t *testing.T) {
 }
 
 func TestHoursShowsAndSetsTheContractedWeek(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 
 	var out strings.Builder
 	mustDo(t, contract(store, &out, nil))
@@ -765,7 +765,7 @@ func TestParseUsedHours(t *testing.T) {
 }
 
 func TestOffRecordsDaysTheBalanceDoesNotOwe(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	for _, offset := range []int{-8, -7, -6} { // Monday to Wednesday the week before
 		workedDay(t, store, offset, 8)
 	}
@@ -806,7 +806,7 @@ func TestOffRecordsDaysTheBalanceDoesNotOwe(t *testing.T) {
 }
 
 func TestOffRemoveTakesADayBack(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	var out strings.Builder
 	mustDo(t, daysOff(store, &out, []string{"05.03.2026"}))
 
@@ -830,7 +830,7 @@ func TestOffRefusesWhatIsNotAWeekday(t *testing.T) {
 		{"05.03.2026", "31.02.2026"}, // a date that does not exist
 		{"--remove"},
 	} {
-		store := worklog.NewStore(t.TempDir())
+		store := openStore(t)
 		var out strings.Builder
 		if err := daysOff(store, &out, args); err == nil {
 			t.Errorf("off %v = nil, want an error", args)
@@ -846,7 +846,7 @@ func TestOffRefusesWhatIsNotAWeekday(t *testing.T) {
 }
 
 func TestStatusMeasuresTheWeekLessItsDaysOff(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -1, 8) // Monday
 	workedDay(t, store, 0, 8)  // Tuesday
 	mustDo(t, daysOff(store, io.Discard, []string{"12.03.2026"}))
@@ -861,7 +861,7 @@ func TestStatusMeasuresTheWeekLessItsDaysOff(t *testing.T) {
 }
 
 func TestStartLeavesDaysOffOutOfTheGap(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 	workedDay(t, store, -4, 8) // Friday, then Monday off and Tuesday forgotten
 	mustDo(t, daysOff(store, io.Discard, []string{"09.03.2026"}))
 
@@ -873,7 +873,7 @@ func TestStartLeavesDaysOffOutOfTheGap(t *testing.T) {
 }
 
 func TestOffTakesTheWeekdaysOfARange(t *testing.T) {
-	store := worklog.NewStore(t.TempDir())
+	store := openStore(t)
 
 	// Thursday 05 to Wednesday 11 March: the weekend in between is skipped.
 	var out strings.Builder
@@ -909,7 +909,7 @@ func TestOffRefusesABrokenRange(t *testing.T) {
 		"05.03.2026..",           // no end
 		"05.03.2026..31.02.2026", // an end that does not exist
 	} {
-		store := worklog.NewStore(t.TempDir())
+		store := openStore(t)
 		if err := daysOff(store, io.Discard, []string{arg}); err == nil {
 			t.Errorf("off %q = nil, want an error", arg)
 		}

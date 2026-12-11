@@ -29,7 +29,7 @@ func TestWeeklyTarget(t *testing.T) {
 }
 
 func TestConfigDefaultsWhenNeverWritten(t *testing.T) {
-	config, err := NewStore(t.TempDir()).Config()
+	config, err := openStore(t).Config()
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestConfigDefaultsWhenNeverWritten(t *testing.T) {
 }
 
 func TestConfigRoundTrip(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	mustDo(t, s.SaveConfig(Config{WeeklyHours: 37.5, OvertimeSince: "2026-03-09"}))
 
 	config, err := s.Config()
@@ -57,22 +57,8 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 }
 
-func TestConfigFileIsNotReadAsADay(t *testing.T) {
-	s := NewStore(t.TempDir())
-	mustDo(t, s.SaveConfig(DefaultConfig()))
-	mustDo(t, s.Save(workedDay(t, 9, 8)))
-
-	days, err := s.Days("", "")
-	if err != nil {
-		t.Fatalf("days: %v", err)
-	}
-	if got, want := len(days), 1; got != want {
-		t.Fatalf("days = %d, want %d - the settings file is not a day", got, want)
-	}
-}
-
 func TestOvertimeSkipsWeeksWithNothingLogged(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// Two days in the week of the 2nd, one in the week of the 16th. The week
 	// of the 9th holds nothing at all and must not count as 40 hours owed.
 	for _, day := range []int{5, 6, 16} {
@@ -104,7 +90,7 @@ func TestOvertimeSkipsWeeksWithNothingLogged(t *testing.T) {
 }
 
 func TestOvertimeLeavesTheRunningWeekOut(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// Monday of the week that is running, eight hours in.
 	mustDo(t, s.Save(workedDay(t, 16, 8)))
 
@@ -130,7 +116,7 @@ func TestOvertimeLeavesTheRunningWeekOut(t *testing.T) {
 }
 
 func TestOvertimeStartsOverAtTheResetDate(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// A short week of 24 hours, then a full one of 40.
 	for _, day := range []int{9, 10, 11} {
 		mustDo(t, s.Save(workedDay(t, day, 8)))
@@ -156,7 +142,7 @@ func TestOvertimeStartsOverAtTheResetDate(t *testing.T) {
 }
 
 func TestUsedUpComesOffTheBalance(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// A week of 44 hours: four hours of overtime built up.
 	for _, day := range []int{9, 10, 11, 12} {
 		mustDo(t, s.Save(workedDay(t, day, 11)))
@@ -202,7 +188,7 @@ func TestResetOvertimeDropsTheWithdrawalsWithTheBalance(t *testing.T) {
 }
 
 func TestDaysOffLowerTheWeekTheyFallIn(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	// Monday to Wednesday at 8 hours, Thursday and Friday off.
 	for _, day := range []int{9, 10, 11} {
 		mustDo(t, s.Save(workedDay(t, day, 8)))

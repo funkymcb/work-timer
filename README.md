@@ -1,6 +1,6 @@
 # work-timer
 
-A small, dependency-free CLI to track working hours.
+A small CLI to track working hours, kept in a single SQLite file.
 
 ```console
 $ work start
@@ -36,7 +36,7 @@ $ work stop
 | `work overtime` | show the overtime balance and what it is made of |
 | `work off` | list or record days off: holidays, leave, sick days |
 | `work history` | list every record down to single entries |
-| `work where` | print the path of the work log directory |
+| `work where` | print the path of the work log database |
 
 `work start`, `pause`, `resume` and `stop` take `--at HH:MM` to record the
 entry at a time that has already passed, e.g. `work resume --at 13:07`.
@@ -75,14 +75,15 @@ Three rules keep the log honest:
   refused rather than recorded, because it would otherwise silently shorten a
   session or a break.
 - **Only the day being recorded.** `--at` moves the time within that day; it
-  cannot log hours onto an earlier date. For that, edit the JSON file.
+  cannot log hours onto an earlier date. For that, see
+  [Correcting the log by hand](#correcting-the-log-by-hand).
 
 Week boundaries are whole calendar days, so `work week` takes no `--at`.
 
 ## Work weeks
 
 Weeks run Monday to Sunday and are not recorded anywhere: they are simply the
-calendar weeks the day files fall in. There is no week to open, to close, or to
+calendar weeks the recorded days fall in. There is no week to open, to close, or to
 forget, and `work start` never refuses.
 
 ```console
@@ -213,7 +214,7 @@ day you forgot to log, and holidays differ between regions. Dates take the
 same forms as `work history --since`, a single Saturday or Sunday is refused
 because it is not owed anyway, and `work off --remove DATE...` takes days
 back, ranges included. A day off can still be worked; its hours then simply count as overtime.
-Days off are kept in `config.json` and survive `work overtime --reset`.
+Days off are kept in the `days_off` table and survive `work overtime --reset`.
 
 They are not the same as `--use-up`: a day off lowers what is owed, while
 `--use-up` spends hours already built up, for a day off that is paid for out of
@@ -234,7 +235,7 @@ Overtime: -4h 00m over 6 weeks (Mon 03 Aug - Sun 13 Sep)
   The week that is running does not count yet.
 ```
 
-Each withdrawal is kept in `config.json` with the date it was made. A negative
+Each withdrawal is kept in the `overtime_used` table with the date it was made. A negative
 figure puts hours back, so `--use-up -8` undoes the line above.
 
 ### Starting the balance over
@@ -395,7 +396,7 @@ Both formats carry exactly the same fields:
 
 - **Durations are whole minutes**, truncated the same way the text output is,
   so all three outputs report the same numbers.
-- **Timestamps are RFC 3339**, as they are in the day files. An entry that is
+- **Timestamps are RFC 3339**, with your local offset. An entry that is
   still running simply has no `end`, and its minutes are measured against
   `generated_at`.
 - **Lists are always present**, empty rather than missing, so
@@ -419,27 +420,148 @@ go install github.com/funkymcb/work-timer/cmd/work@latest
 
 Or from a checkout: `make install` (installs into `$(go env GOPATH)/bin`).
 
+The SQLite driver is [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite),
+which is pure Go: no cgo and no C compiler needed.
+
 ## Storage
 
-One JSON file per calendar day, written atomically with `0600` permissions:
+Everything lives in one SQLite database, `worklog.db`, created with `0600`
+permissions:
 
-```
-2026-09-15.json   a day, with its sessions and breaks
-config.json       contracted hours, days off, the overtime reset and the withdrawals
-```
+| Table | Holds |
+| --------------- | ------------------------------------------------------------- |
+| `sessions` | one row per `start` … `stop`: `id`, `start_at`, `end_at` |
+| `breaks` | one row per `pause` … `resume`: `id`, `session_id`, `start_at`, `end_at` |
+| `settings` | the contracted `weekly_hours` and `overtime_since` (one row) |
+| `overtime_used` | the withdrawals from the balance: `date`, `hours` |
+| `days_off` | one `date` per day off |
+| `day_totals` | a read-only view: worked and break minutes per day |
 
-Day files are the only record of hours there is; week totals are derived from
-the dates of the days themselves, and `config.json` only holds what cannot be
-worked out from them. `week-*.json` files written by earlier versions are
-ignored and can be deleted.
+Sessions and breaks are the only record of hours there is. A session belongs
+to the day it starts on, weeks are the calendar weeks those days fall in, and
+the other tables only hold what cannot be worked out from them.
+
+- **Times are local wall clock time**, written `YYYY-MM-DD HH:MM:SS` without a
+  time zone. `2026-12-10 08:00` is fine to type: it is stored as
+  `2026-12-10 08:00:00`.
+- **A running session or break has `end_at` set to `NULL`.**
+- **Broken rows are refused**, not stored: a time with a zone offset, a time
+  without a date, an end before its start, or a day off on a weekend.
 
 The directory follows `$WORK_TIMER_DIR`, then `$XDG_DATA_HOME/work-timer`, and
 otherwise falls back to the default in `DefaultDir` (`internal/worklog/store.go`).
-Run `work where` to see which one is in use. The files are plain JSON and safe
-to edit by hand if you forget to stop the timer.
+Run `work where` to see the database in use.
 
 A session that crosses midnight keeps counting: if today has no entries yet and
 yesterday's session is still open, the commands keep operating on yesterday.
+
+### Coming from the JSON files
+
+Earlier versions wrote one JSON file per day plus a `config.json`. The first
+command run after the update imports all of them into `worklog.db` in one go,
+moves them into a `json-backup/` folder next to it, and says so once:
+
+```console
+$ work status
+Moved the work log into a database: 38 days imported from 39 JSON files.
+  The files are in …/json-backup now and can be deleted once you are happy.
+```
+
+If the import fails, nothing is moved and the next command tries again. The
+JSON files are never read again afterwards, so delete `json-backup/` whenever
+you like.
+
+A day file whose session carries a different date than the file name (a file
+copied by hand and only half edited, typically) is named in that message. The
+database goes by the timestamp, so those hours now show up on the date they
+carry; move them with the query under *Move a session to another day* below
+if the file name was right.
+
+## Correcting the log by hand
+
+Use the `sqlite3` shell that ships with macOS. Turn on foreign keys, so
+deleting a session takes its breaks along, and box mode, so the output is
+readable:
+
+```sh
+cp "$(work where)" "$(work where).bak"     # a copy to go back to, just in case
+sqlite3 -box -cmd 'PRAGMA foreign_keys = ON' "$(work where)"
+```
+
+Always look the rows up first and then change them **by `id`**. A condition
+like "the session on that date" easily matches more than you think.
+
+### See what a day holds
+
+```sql
+SELECT s.id AS session, s.start_at, s.end_at, b.id AS break, b.start_at AS break_start, b.end_at AS break_end
+FROM sessions s LEFT JOIN breaks b ON b.session_id = s.id
+WHERE date(s.start_at) = '2026-12-10'
+ORDER BY s.start_at, b.start_at;
+```
+
+Or the totals of a stretch of days, which counts running entries up to now:
+
+```sql
+SELECT * FROM day_totals WHERE day >= '2026-12-01';
+```
+
+### Log a day you forgot entirely
+
+```sql
+INSERT INTO sessions (start_at, end_at) VALUES ('2026-12-09 08:00', '2026-12-09 17:00');
+INSERT INTO breaks (session_id, start_at, end_at)
+VALUES (last_insert_rowid(), '2026-12-09 12:00', '2026-12-09 12:30');
+```
+
+`last_insert_rowid()` is the session inserted just before, so run the two
+statements together. Leave the break out if you did not take one.
+
+### Add a break you did not record
+
+Look up the session of that day (see above), then:
+
+```sql
+INSERT INTO breaks (session_id, start_at, end_at) VALUES (42, '2026-12-10 12:15', '2026-12-10 12:45');
+```
+
+### Fix a start or a stop time
+
+```sql
+UPDATE sessions SET start_at = '2026-12-10 08:10' WHERE id = 42;   -- forgot to start
+UPDATE sessions SET end_at   = '2026-12-10 17:30' WHERE id = 42;   -- forgot to stop
+UPDATE breaks   SET end_at   = '2026-12-10 13:00' WHERE id = 7;    -- forgot to resume
+```
+
+### Move a session to another day
+
+Shift the session and its breaks together, by the same amount:
+
+```sql
+UPDATE breaks   SET start_at = datetime(start_at, '+1 day'), end_at = datetime(end_at, '+1 day') WHERE session_id = 42;
+UPDATE sessions SET start_at = datetime(start_at, '+1 day'), end_at = datetime(end_at, '+1 day') WHERE id = 42;
+```
+
+### Remove an entry
+
+```sql
+DELETE FROM breaks   WHERE id = 7;
+DELETE FROM sessions WHERE id = 42;   -- takes its breaks along, with foreign keys on
+```
+
+### Settings
+
+`work hours`, `work off` and `work overtime --use-up` cover these, but the
+tables are plain:
+
+```sql
+SELECT * FROM settings;                          -- empty until `work hours N` was run once
+INSERT INTO days_off (date) VALUES ('2026-12-24');
+DELETE FROM overtime_used WHERE id = 3;
+```
+
+Check the result with `work history --since …` or `work week` once you are out
+of `sqlite3` (`.quit`).
 
 ## tmux status bar
 

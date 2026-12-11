@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// DateLayout is the layout used for the date key of a day (and its file name).
+// DateLayout is the layout used for the date key of a day.
 const DateLayout = "2006-01-02"
 
 var (
@@ -23,6 +23,9 @@ var (
 type Interval struct {
 	Start time.Time  `json:"start"`
 	End   *time.Time `json:"end,omitempty"`
+
+	// id is the row the interval is stored in, zero until it is saved.
+	id int64
 }
 
 // Open reports whether the interval is still running.
@@ -46,6 +49,9 @@ type Session struct {
 	Start  time.Time  `json:"start"`
 	End    *time.Time `json:"end,omitempty"`
 	Breaks []Interval `json:"breaks,omitempty"`
+
+	// id is the row the session is stored in, zero until it is saved.
+	id int64
 }
 
 // Open reports whether the session is still running.

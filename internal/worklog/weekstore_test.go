@@ -6,7 +6,7 @@ import (
 )
 
 func TestReportCoversTheWholeCalendarWeek(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	// One day before the week, three inside it, one after.
 	for _, day := range []int{8, 9, 11, 13, 16} {
@@ -32,7 +32,7 @@ func TestReportCoversTheWholeCalendarWeek(t *testing.T) {
 }
 
 func TestCurrentWeekIsTheOneTodayFallsIn(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	mustDo(t, s.Save(workedDay(t, 9, 8)))
 	mustDo(t, s.Save(workedDay(t, 16, 8)))
 
@@ -49,7 +49,7 @@ func TestCurrentWeekIsTheOneTodayFallsIn(t *testing.T) {
 }
 
 func TestHistoryGroupsDaysIntoCalendarWeeks(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 
 	// Two days in the week of the 9th, one in the week of the 16th.
 	for _, day := range []int{9, 13, 16} {
@@ -81,7 +81,7 @@ func TestHistoryGroupsDaysIntoCalendarWeeks(t *testing.T) {
 }
 
 func TestHistoryRangeCutsWeeksAtBothEnds(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	for _, day := range []int{9, 10, 11, 12, 13, 16} {
 		mustDo(t, s.Save(workedDay(t, day, 8)))
 	}
@@ -161,7 +161,7 @@ func TestGapBefore(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := NewStore(t.TempDir())
+			s := openStore(t)
 			for _, day := range tc.recorded {
 				mustDo(t, s.Save(workedDay(t, day, 8)))
 			}
@@ -187,7 +187,7 @@ func TestGapBefore(t *testing.T) {
 }
 
 func TestGapBeforeIgnoresTodaysOwnRecord(t *testing.T) {
-	s := NewStore(t.TempDir())
+	s := openStore(t)
 	mustDo(t, s.Save(workedDay(t, 6, 8)))  // Friday
 	mustDo(t, s.Save(workedDay(t, 10, 8))) // today, Tuesday
 
@@ -204,24 +204,5 @@ func TestGapBeforeIgnoresTodaysOwnRecord(t *testing.T) {
 	// The summary counts off the last day that was logged, not off the gap.
 	if got, want := gap.Since.Format(DateLayout), "2026-03-06"; got != want {
 		t.Errorf("gap since = %q, want %q", got, want)
-	}
-}
-
-func TestWeekFilesAreNotReadAsDays(t *testing.T) {
-	s := NewStore(t.TempDir())
-
-	// Left behind by the versions that recorded weeks by hand.
-	mustDo(t, s.write(s.dir+"/week-2026-03-09.json", map[string]string{"start": "2026-03-09"}))
-	mustDo(t, s.Save(workedDay(t, 9, 8)))
-
-	days, err := s.Days("2026-03-01", "2026-03-31")
-	if err != nil {
-		t.Fatalf("days: %v", err)
-	}
-	if got, want := len(days), 1; got != want {
-		t.Fatalf("days = %d, want %d (week file leaked in?)", got, want)
-	}
-	if got, want := days[0].Date, "2026-03-09"; got != want {
-		t.Errorf("date = %q, want %q", got, want)
 	}
 }
